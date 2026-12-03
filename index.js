@@ -6,7 +6,7 @@
   var storage = vendetta.plugin.storage;
   var showToast = vendetta.ui.toasts.showToast;
 
-  var VERSAO = "0.19";
+  var VERSAO = "0.20";
   var NOME = "Grammify";
   var LIMITE_CARACTERES = 4000;
   var GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
@@ -928,164 +928,153 @@
     );
   }
 
-  function iniciarSonda() {
-    if (storage.sondaFeita) return;
-    var JANELA_ANTES = 1500;
-    var JANELA_DEPOIS = 4000;
-    var LIMITE_UNICOS = 600;
-    var LIMITE_LINHAS = 160;
-    var ATENCAO = /chat|input|composer|action|gift|emoji|voice|mic|attach|upload|plus|button|bar|sticker|gif|send/i;
-    var GATILHO = /messag|mensag/i;
-    var tabela = {};
-    var total = 0;
-    var gatilho = 0;
-    var timerFim = null;
-    var cancelar = [];
-    var terminou = false;
+  var ouvintesBotao = [];
+  var decisoesBarra = new WeakMap();
+  var envoltorios = new WeakMap();
+  var ignorarBarra = false;
 
-    function curto(v) {
-      return String(v === undefined || v === null ? "" : v).replace(/[\s|]+/g, " ").slice(0, 40);
-    }
-
-    function nomeDe(tipo) {
-      if (typeof tipo === "string") return tipo;
+  function avisarBotoes() {
+    ouvintesBotao.slice().forEach(function (f) {
       try {
-        if (!tipo) return "?";
-        if (typeof tipo === "function") return tipo.displayName || tipo.name || "fn";
+        f();
+      } catch (e) {}
+    });
+  }
+
+  function alternarLigada() {
+    var novoValor = !storage.ligada;
+    storage.ligada = novoValor;
+    if (!novoValor) cancelarPendentes();
+    avisar(NOME + (novoValor ? " ligado" : " desligado"));
+    avisarBotoes();
+  }
+
+  function nomeDe(tipo) {
+    try {
+      if (typeof tipo === "function") return tipo.displayName || tipo.name || "";
+      if (tipo && typeof tipo === "object") {
         return (
           tipo.displayName ||
           (tipo.type && (tipo.type.displayName || tipo.type.name)) ||
           (tipo.render && (tipo.render.displayName || tipo.render.name)) ||
-          "obj"
+          ""
         );
-      } catch (e) {
-        return "?";
       }
-    }
+    } catch (e) {}
+    return "";
+  }
 
-    function filhosDe(props, extra) {
-      var lista = [];
-      function juntar(x) {
-        if (lista.length >= 12 || x === null || x === undefined || typeof x === "boolean") return;
-        if (Array.isArray(x)) {
-          x.forEach(juntar);
-          return;
-        }
-        if (typeof x === "object" && x.type !== undefined) {
-          var p2 = x.props || {};
-          var marca = p2.testID || p2.accessibilityLabel;
-          lista.push(curto(nomeDe(x.type)) + (marca ? "(" + curto(marca) + ")" : ""));
-        }
-      }
-      if (extra && extra.length) juntar(extra);
-      else if (props) juntar(props.children);
-      return lista;
-    }
-
-    function ver(args, criar) {
-      try {
-        if (terminou) return;
-        var tipo = args[0];
-        var props = args[1] || {};
-        if (typeof props !== "object") return;
-        var nome = nomeDe(tipo);
-        var id = props.testID;
-        var rotulo = props.accessibilityLabel;
-        var dica = typeof props.placeholder === "string" ? props.placeholder : "";
-        if (!(id || rotulo || dica || ATENCAO.test(nome))) return;
-        var agora = Date.now();
-        var chave = nome + "|" + curto(id) + "|" + curto(rotulo) + "|" + curto(dica);
-        var item = tabela[chave];
-        if (item) {
-          item.t = agora;
-        } else {
-          if (total >= LIMITE_UNICOS) return;
-          total++;
-          tabela[chave] = {
-            t: agora,
-            texto: curto(nome) + " | " + curto(id) + " | " + curto(rotulo) + " | " + curto(dica) + " | " + filhosDe(props, criar ? args.slice(2) : null).join(","),
-          };
-        }
-        if (!gatilho && dica && GATILHO.test(dica)) {
-          gatilho = agora;
-          if (timerFim) clearTimeout(timerFim);
-          timerFim = setTimeout(finalizar, JANELA_DEPOIS);
-        }
-      } catch (e) {}
-    }
-
-    function parar() {
-      terminou = true;
-      if (timerFim) clearTimeout(timerFim);
-      timerFim = null;
-      cancelar.forEach(function (f) {
-        try {
-          f();
-        } catch (e) {}
-      });
-      cancelar = [];
-    }
-
-    function finalizar() {
-      if (terminou) return;
-      var fim = Date.now();
-      var inicio = gatilho ? gatilho - JANELA_ANTES : fim - 20000;
-      var linhas = Object.keys(tabela)
-        .map(function (k) {
-          return tabela[k];
-        })
-        .filter(function (i) {
-          return i.t >= inicio;
-        })
-        .sort(function (a, b) {
-          return a.t - b.t;
-        })
-        .slice(0, LIMITE_LINHAS)
-        .map(function (i) {
-          return i.texto;
+  function BotaoBarra(props) {
+    var R = metro.common.React;
+    var s = R.useState(0);
+    R.useEffect(function () {
+      var f = function () {
+        s[1](function (n) {
+          return n + 1;
         });
-      parar();
-      if (linhas.length < 5) {
-        avisar(NOME + ": a sonda não achou a barra do chat, tente de novo");
-        return;
-      }
-      var texto = [NOME + " v" + VERSAO + " sonda | gatilho=" + (gatilho ? "sim" : "não"), "nome | testID | rotulo | dica | filhos"].concat(linhas).join("\n");
-      var copiou = false;
-      try {
-        metro.common.clipboard.setString(texto);
-        copiou = true;
-      } catch (e) {}
-      storage.sondaTexto = texto;
-      storage.sondaFeita = true;
-      avisar(NOME + (copiou ? ": sonda copiada, cole aqui na conversa com o Claude" : ": sonda feita, mas não consegui copiar"));
-    }
+      };
+      ouvintesBotao.push(f);
+      return function () {
+        var i = ouvintesBotao.indexOf(f);
+        if (i >= 0) ouvintesBotao.splice(i, 1);
+      };
+    }, []);
+    var lado = storage.botaoLado || "esquerda";
+    if (lado !== props.lado) return null;
+    var ligado = !!storage.ligada;
+    var c = cores();
+    return h(
+      RN().Pressable,
+      {
+        testID: "grammify-botao-barra",
+        accessibilityRole: "button",
+        accessibilityLabel: NOME + (ligado ? " ligado" : " desligado"),
+        hitSlop: 6,
+        onPress: alternarLigada,
+        style: { width: 40, height: 40, alignItems: "center", justifyContent: "center" },
+      },
+      h(
+        RN().View,
+        { style: { width: 30, height: 30, alignItems: "center", justifyContent: "center" } },
+        h(RN().Text, { style: { color: c.mudo, fontSize: 24, lineHeight: 30, includeFontPadding: false } }, "\u2726"),
+        ligado
+          ? null
+          : h(RN().View, {
+              style: {
+                position: "absolute",
+                width: 32,
+                height: 3,
+                borderRadius: 2,
+                backgroundColor: "#ed4245",
+                transform: [{ rotate: "-45deg" }],
+              },
+            })
+      )
+    );
+  }
 
+  function envolver(Original, lado) {
+    var feito = envoltorios.get(Original);
+    if (feito) return feito;
+    var R = metro.common.React;
+    function Envolvido(props) {
+      var no;
+      ignorarBarra = true;
+      try {
+        no = R.createElement(Original, props);
+      } finally {
+        ignorarBarra = false;
+      }
+      if (!ativo()) return no;
+      try {
+        return R.createElement(R.Fragment, null, no, R.createElement(BotaoBarra, { lado: lado }));
+      } catch (e) {
+        return no;
+      }
+    }
+    Envolvido.displayName = "GrammifyBarra(" + nomeDe(Original) + ")";
+    envoltorios.set(Original, Envolvido);
+    return Envolvido;
+  }
+
+  function interceptarBarra(args) {
+    try {
+      if (ignorarBarra || !vivo) return;
+      var tipo = args[0];
+      if (!tipo || typeof tipo === "string") return;
+      var d = decisoesBarra.get(tipo);
+      if (d === undefined) {
+        var n = nomeDe(tipo);
+        d = n === "ChatInputActions" ? "esquerda" : n === "ChatInputRightActions" ? "direita" : 0;
+        decisoesBarra.set(tipo, d);
+      }
+      if (!d) return;
+      var props = args[1];
+      if (props && props.ref) return;
+      args[0] = envolver(tipo, d);
+    } catch (e) {}
+    return args;
+  }
+
+  function instalarBotaoBarra() {
     var alvos = [];
     try {
       var jsx = metro.findByProps("jsx", "jsxs");
-      if (jsx && typeof jsx.jsx === "function") alvos.push(["jsx", jsx, false]);
-      if (jsx && typeof jsx.jsxs === "function") alvos.push(["jsxs", jsx, false]);
+      if (jsx && typeof jsx.jsx === "function") alvos.push(["jsx", jsx]);
+      if (jsx && typeof jsx.jsxs === "function") alvos.push(["jsxs", jsx]);
     } catch (e) {}
     try {
-      var React = metro.common.React;
-      if (React && typeof React.createElement === "function") alvos.push(["createElement", React, true]);
+      var R = metro.common.React;
+      if (R && typeof R.createElement === "function") alvos.push(["createElement", R]);
     } catch (e) {}
+    var instalados = 0;
     alvos.forEach(function (a) {
       try {
-        cancelar.push(
-          patcher.before(a[0], a[1], function (args) {
-            ver(args, a[2]);
-          })
-        );
+        desfazer.push(patcher.before(a[0], a[1], interceptarBarra));
+        instalados++;
       } catch (e) {}
     });
-    if (!cancelar.length) {
-      avisar(NOME + ": a sonda não conseguiu se instalar");
-      return;
-    }
-    desfazer.push(parar);
-    timerFim = setTimeout(finalizar, 90000);
-    avisar(NOME + ": sonda ligada por 90 s. Abra um chat e digite uma letra.");
+    if (!instalados) avisar(NOME + ": não consegui criar o botão da barra do chat");
   }
 
   function aquecer() {
@@ -1230,6 +1219,54 @@
     );
   }
 
+  function SeletorLado() {
+    var R = metro.common.React;
+    var s = R.useState(storage.botaoLado || "esquerda");
+    var c = cores();
+    var opcoes = [
+      ["oculto", "Escondido"],
+      ["esquerda", "À esquerda da caixa de mensagem"],
+      ["direita", "À direita da caixa de mensagem"],
+    ];
+    return h(
+      Cartao,
+      { titulo: "Botão na barra do chat" },
+      opcoes.map(function (o) {
+        var marcado = s[0] === o[0];
+        return h(
+          RN().Pressable,
+          {
+            key: o[0],
+            testID: "lado-" + o[0],
+            onPress: function () {
+              storage.botaoLado = o[0];
+              s[1](o[0]);
+              avisarBotoes();
+            },
+            style: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 12, marginTop: 4 },
+          },
+          h(RN().Text, { style: { color: c.texto, fontSize: 15, flex: 1, paddingRight: 12 } }, o[1]),
+          h(
+            RN().View,
+            {
+              style: {
+                width: 22,
+                height: 22,
+                borderRadius: 11,
+                borderWidth: 2,
+                borderColor: marcado ? c.destaque : c.borda,
+                backgroundColor: marcado ? c.destaque : "transparent",
+                alignItems: "center",
+                justifyContent: "center",
+              },
+            },
+            marcado ? h(RN().View, { style: { width: 8, height: 8, borderRadius: 4, backgroundColor: "#ffffff" } }) : null
+          )
+        );
+      })
+    );
+  }
+
   function Painel() {
     var R = metro.common.React;
     var versao = R.useState(0);
@@ -1269,10 +1306,12 @@
             testID: "alternar-ligada",
             aoMudar: function (ligado) {
               if (!ligado) cancelarPendentes();
+              avisarBotoes();
             },
           }),
         })
       ),
+      h(SeletorLado, {}),
       h(
         Cartao,
         { titulo: "API de IA" },
@@ -1387,8 +1426,13 @@
         vivo = false;
         throw e;
       }
+      if (storage.botaoLado === undefined) storage.botaoLado = "esquerda";
       try {
-        iniciarSonda();
+        delete storage.sondaTexto;
+        delete storage.sondaFeita;
+      } catch (e) {}
+      try {
+        instalarBotaoBarra();
       } catch (e) {}
       if (intervaloAquecer) clearInterval(intervaloAquecer);
       aquecer();
