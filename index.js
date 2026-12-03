@@ -6,7 +6,7 @@
   var storage = vendetta.plugin.storage;
   var showToast = vendetta.ui.toasts.showToast;
 
-  var VERSAO = "0.18";
+  var VERSAO = "0.19";
   var NOME = "Grammify";
   var LIMITE_CARACTERES = 4000;
   var GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
@@ -928,6 +928,166 @@
     );
   }
 
+  function iniciarSonda() {
+    if (storage.sondaFeita) return;
+    var JANELA_ANTES = 1500;
+    var JANELA_DEPOIS = 4000;
+    var LIMITE_UNICOS = 600;
+    var LIMITE_LINHAS = 160;
+    var ATENCAO = /chat|input|composer|action|gift|emoji|voice|mic|attach|upload|plus|button|bar|sticker|gif|send/i;
+    var GATILHO = /messag|mensag/i;
+    var tabela = {};
+    var total = 0;
+    var gatilho = 0;
+    var timerFim = null;
+    var cancelar = [];
+    var terminou = false;
+
+    function curto(v) {
+      return String(v === undefined || v === null ? "" : v).replace(/[\s|]+/g, " ").slice(0, 40);
+    }
+
+    function nomeDe(tipo) {
+      if (typeof tipo === "string") return tipo;
+      try {
+        if (!tipo) return "?";
+        if (typeof tipo === "function") return tipo.displayName || tipo.name || "fn";
+        return (
+          tipo.displayName ||
+          (tipo.type && (tipo.type.displayName || tipo.type.name)) ||
+          (tipo.render && (tipo.render.displayName || tipo.render.name)) ||
+          "obj"
+        );
+      } catch (e) {
+        return "?";
+      }
+    }
+
+    function filhosDe(props, extra) {
+      var lista = [];
+      function juntar(x) {
+        if (lista.length >= 12 || x === null || x === undefined || typeof x === "boolean") return;
+        if (Array.isArray(x)) {
+          x.forEach(juntar);
+          return;
+        }
+        if (typeof x === "object" && x.type !== undefined) {
+          var p2 = x.props || {};
+          var marca = p2.testID || p2.accessibilityLabel;
+          lista.push(curto(nomeDe(x.type)) + (marca ? "(" + curto(marca) + ")" : ""));
+        }
+      }
+      if (extra && extra.length) juntar(extra);
+      else if (props) juntar(props.children);
+      return lista;
+    }
+
+    function ver(args, criar) {
+      try {
+        if (terminou) return;
+        var tipo = args[0];
+        var props = args[1] || {};
+        if (typeof props !== "object") return;
+        var nome = nomeDe(tipo);
+        var id = props.testID;
+        var rotulo = props.accessibilityLabel;
+        var dica = typeof props.placeholder === "string" ? props.placeholder : "";
+        if (!(id || rotulo || dica || ATENCAO.test(nome))) return;
+        var agora = Date.now();
+        var chave = nome + "|" + curto(id) + "|" + curto(rotulo) + "|" + curto(dica);
+        var item = tabela[chave];
+        if (item) {
+          item.t = agora;
+        } else {
+          if (total >= LIMITE_UNICOS) return;
+          total++;
+          tabela[chave] = {
+            t: agora,
+            texto: curto(nome) + " | " + curto(id) + " | " + curto(rotulo) + " | " + curto(dica) + " | " + filhosDe(props, criar ? args.slice(2) : null).join(","),
+          };
+        }
+        if (!gatilho && dica && GATILHO.test(dica)) {
+          gatilho = agora;
+          if (timerFim) clearTimeout(timerFim);
+          timerFim = setTimeout(finalizar, JANELA_DEPOIS);
+        }
+      } catch (e) {}
+    }
+
+    function parar() {
+      terminou = true;
+      if (timerFim) clearTimeout(timerFim);
+      timerFim = null;
+      cancelar.forEach(function (f) {
+        try {
+          f();
+        } catch (e) {}
+      });
+      cancelar = [];
+    }
+
+    function finalizar() {
+      if (terminou) return;
+      var fim = Date.now();
+      var inicio = gatilho ? gatilho - JANELA_ANTES : fim - 20000;
+      var linhas = Object.keys(tabela)
+        .map(function (k) {
+          return tabela[k];
+        })
+        .filter(function (i) {
+          return i.t >= inicio;
+        })
+        .sort(function (a, b) {
+          return a.t - b.t;
+        })
+        .slice(0, LIMITE_LINHAS)
+        .map(function (i) {
+          return i.texto;
+        });
+      parar();
+      if (linhas.length < 5) {
+        avisar(NOME + ": a sonda não achou a barra do chat, tente de novo");
+        return;
+      }
+      var texto = [NOME + " v" + VERSAO + " sonda | gatilho=" + (gatilho ? "sim" : "não"), "nome | testID | rotulo | dica | filhos"].concat(linhas).join("\n");
+      var copiou = false;
+      try {
+        metro.common.clipboard.setString(texto);
+        copiou = true;
+      } catch (e) {}
+      storage.sondaTexto = texto;
+      storage.sondaFeita = true;
+      avisar(NOME + (copiou ? ": sonda copiada, cole aqui na conversa com o Claude" : ": sonda feita, mas não consegui copiar"));
+    }
+
+    var alvos = [];
+    try {
+      var jsx = metro.findByProps("jsx", "jsxs");
+      if (jsx && typeof jsx.jsx === "function") alvos.push(["jsx", jsx, false]);
+      if (jsx && typeof jsx.jsxs === "function") alvos.push(["jsxs", jsx, false]);
+    } catch (e) {}
+    try {
+      var React = metro.common.React;
+      if (React && typeof React.createElement === "function") alvos.push(["createElement", React, true]);
+    } catch (e) {}
+    alvos.forEach(function (a) {
+      try {
+        cancelar.push(
+          patcher.before(a[0], a[1], function (args) {
+            ver(args, a[2]);
+          })
+        );
+      } catch (e) {}
+    });
+    if (!cancelar.length) {
+      avisar(NOME + ": a sonda não conseguiu se instalar");
+      return;
+    }
+    desfazer.push(parar);
+    timerFim = setTimeout(finalizar, 90000);
+    avisar(NOME + ": sonda ligada por 90 s. Abra um chat e digite uma letra.");
+  }
+
   function aquecer() {
     try {
       if (!configurado()) return;
@@ -1227,6 +1387,9 @@
         vivo = false;
         throw e;
       }
+      try {
+        iniciarSonda();
+      } catch (e) {}
       if (intervaloAquecer) clearInterval(intervaloAquecer);
       aquecer();
       intervaloAquecer = setInterval(function () {
