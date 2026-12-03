@@ -6,7 +6,7 @@
   var storage = vendetta.plugin.storage;
   var showToast = vendetta.ui.toasts.showToast;
 
-  var VERSAO = "0.22";
+  var VERSAO = "0.24";
   var NOME = "Grammify";
   var LIMITE_CARACTERES = 4000;
   var GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
@@ -989,20 +989,20 @@
         accessibilityLabel: NOME + (ligado ? " ligado" : " desligado"),
         hitSlop: 6,
         onPress: alternarLigada,
-        style: { width: 38, height: 44, alignItems: "center", justifyContent: "center" },
+        style: { width: 32, height: 40, alignItems: "center", justifyContent: "center" },
       },
       h(
         RN().View,
-        { style: { width: 30, height: 30, alignItems: "center", justifyContent: "center" } },
-        h(RN().Text, { style: { color: c.mudo, fontSize: 24, lineHeight: 30, includeFontPadding: false } }, "\u2726"),
+        { style: { width: 22, height: 22, alignItems: "center", justifyContent: "center" } },
+        h(RN().Text, { style: { color: c.mudo, fontSize: 18, lineHeight: 22, includeFontPadding: false } }, "\u2726"),
         ligado
           ? null
           : h(RN().View, {
               style: {
                 position: "absolute",
-                width: 32,
-                height: 3,
-                borderRadius: 2,
+                width: 24,
+                height: 2,
+                borderRadius: 1,
                 backgroundColor: "#ed4245",
                 transform: [{ rotate: "-45deg" }],
               },
@@ -1062,12 +1062,6 @@
       for (var j = 0; j < filhos.length; j++) args.push(filhos[j]);
     } else {
       args[1] = Object.assign({}, args[1], { children: filhos });
-    }
-    if (!storage.encaixeAvisado) {
-      storage.encaixeAvisado = true;
-      setTimeout(function () {
-        avisar(NOME + ": botão da barra encaixado");
-      }, 0);
     }
   }
 
@@ -1462,6 +1456,7 @@
         delete storage.sondaTexto;
         delete storage.sondaFeita;
         delete storage.sonda2Feita;
+        delete storage.encaixeAvisado;
       } catch (e) {}
       try {
         instalarBotaoBarra();
