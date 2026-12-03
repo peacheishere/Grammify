@@ -6,7 +6,7 @@
   var storage = vendetta.plugin.storage;
   var showToast = vendetta.ui.toasts.showToast;
 
-  var VERSAO = "0.20";
+  var VERSAO = "0.21";
   var NOME = "Grammify";
   var LIMITE_CARACTERES = 4000;
   var GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
@@ -929,9 +929,19 @@
   }
 
   var ouvintesBotao = [];
-  var decisoesBarra = new WeakMap();
-  var envoltorios = new WeakMap();
+  var ehBotaoCache = new WeakMap();
+  var envoltorios = { esquerda: new WeakMap(), direita: new WeakMap() };
+  var sondados = new WeakMap();
   var ignorarBarra = false;
+  var avisouBarra = false;
+  var sondaAtiva = false;
+  var sondaTimer = null;
+  var sondaFinal = null;
+  var sondaContagem = {};
+  var sondaSecoes = [];
+  var ROTULO_MAIS = "Toggle media keyboard";
+  var ROTULO_PRESENTE = "Send a gift";
+  var ALVOS_SONDA = { ChatInputActions: 1, ChatInputRightActions: 1, ChatInputGuardWrapper: 1, FloatingChatInputContainer: 1 };
 
   function avisarBotoes() {
     ouvintesBotao.slice().forEach(function (f) {
@@ -1013,8 +1023,18 @@
     );
   }
 
+  function ehBotao(tipo) {
+    var v = ehBotaoCache.get(tipo);
+    if (v === undefined) {
+      v = nomeDe(tipo) === "Button";
+      ehBotaoCache.set(tipo, v);
+    }
+    return v;
+  }
+
   function envolver(Original, lado) {
-    var feito = envoltorios.get(Original);
+    var mapa = envoltorios[lado];
+    var feito = mapa.get(Original);
     if (feito) return feito;
     var R = metro.common.React;
     function Envolvido(props) {
@@ -1027,14 +1047,124 @@
       }
       if (!ativo()) return no;
       try {
-        return R.createElement(R.Fragment, null, no, R.createElement(BotaoBarra, { lado: lado }));
+        var botao = R.createElement(BotaoBarra, { lado: lado });
+        if (!avisouBarra) {
+          avisouBarra = true;
+          setTimeout(function () {
+            avisar(NOME + ": botão da barra encaixado (" + lado + ")");
+          }, 0);
+        }
+        return lado === "esquerda" ? R.createElement(R.Fragment, null, no, botao) : R.createElement(R.Fragment, null, botao, no);
       } catch (e) {
         return no;
       }
     }
-    Envolvido.displayName = "GrammifyBarra(" + nomeDe(Original) + ")";
-    envoltorios.set(Original, Envolvido);
+    Envolvido.displayName = "GrammifyBarra(" + lado + ")";
+    mapa.set(Original, Envolvido);
     return Envolvido;
+  }
+
+  function curto(v) {
+    return String(v === undefined || v === null ? "" : v).replace(/\s+/g, " ").slice(0, 40);
+  }
+
+  function estiloResumo(estilo) {
+    try {
+      var plano = RN().StyleSheet && RN().StyleSheet.flatten ? RN().StyleSheet.flatten(estilo) : estilo;
+      if (!plano || typeof plano !== "object") return "";
+      var chaves = ["flexDirection", "position", "width", "height", "flex", "left", "right", "top", "bottom", "alignItems", "justifyContent", "marginLeft", "marginRight", "paddingLeft", "paddingRight", "overflow"];
+      var partes = [];
+      chaves.forEach(function (k) {
+        var v = plano[k];
+        if (typeof v === "number" || typeof v === "string") partes.push(k + ":" + v);
+      });
+      return partes.length ? "{" + partes.join(",") + "}" : "";
+    } catch (e) {
+      return "";
+    }
+  }
+
+  function resumir(el, nivel, linhas) {
+    if (linhas.length >= 70 || el === null || el === undefined || typeof el === "boolean") return;
+    if (Array.isArray(el)) {
+      el.forEach(function (x) {
+        resumir(x, nivel, linhas);
+      });
+      return;
+    }
+    if (typeof el !== "object" || el.type === undefined) return;
+    var p = el.props || {};
+    var nome = typeof el.type === "symbol" ? "Fragment" : typeof el.type === "string" ? el.type : nomeDe(el.type) || "?";
+    var partes = [nome];
+    var est = estiloResumo(p.style);
+    if (est) partes.push(est);
+    if (p.testID) partes.push("id=" + curto(p.testID));
+    if (p.accessibilityLabel) partes.push("rot=" + curto(p.accessibilityLabel));
+    linhas.push(new Array(nivel + 1).join("  ") + partes.join(" "));
+    if (nivel < 6) resumir(p.children, nivel + 1, linhas);
+  }
+
+  function funcaoDe(Original) {
+    if (typeof Original === "function") {
+      if (Original.prototype && Original.prototype.isReactComponent) return null;
+      return { f: Original, extra: undefined };
+    }
+    if (Original && typeof Original === "object") {
+      if (typeof Original.render === "function") return { f: Original.render, extra: null };
+      if (Original.type) return funcaoDe(Original.type);
+    }
+    return null;
+  }
+
+  function sondar(Original, nome) {
+    var feito = sondados.get(Original);
+    if (feito !== undefined) return feito || Original;
+    var alvo = funcaoDe(Original);
+    if (!alvo) {
+      sondados.set(Original, 0);
+      return Original;
+    }
+    function Sondado(props) {
+      var saida = alvo.f(props, alvo.extra);
+      try {
+        if (sondaAtiva && (sondaContagem[nome] || 0) < 2) {
+          sondaContagem[nome] = (sondaContagem[nome] || 0) + 1;
+          var linhas = [];
+          resumir(saida, 0, linhas);
+          sondaSecoes.push("## " + nome + " (props: " + Object.keys(props || {}).slice(0, 12).join(",") + ")\n" + linhas.join("\n"));
+          if (!sondaFinal) sondaFinal = setTimeout(finalizarSonda, 6000);
+        }
+      } catch (e) {}
+      return saida;
+    }
+    Sondado.displayName = "GrammifySonda(" + nome + ")";
+    sondados.set(Original, Sondado);
+    return Sondado;
+  }
+
+  function pararSonda() {
+    sondaAtiva = false;
+    if (sondaTimer) clearTimeout(sondaTimer);
+    if (sondaFinal) clearTimeout(sondaFinal);
+    sondaTimer = null;
+    sondaFinal = null;
+  }
+
+  function finalizarSonda() {
+    if (!sondaAtiva) return;
+    pararSonda();
+    if (!sondaSecoes.length) {
+      avisar(NOME + ": a sonda não achou a barra do chat, tente de novo");
+      return;
+    }
+    var texto = NOME + " v" + VERSAO + " sonda 2\n" + sondaSecoes.join("\n");
+    var copiou = false;
+    try {
+      metro.common.clipboard.setString(texto);
+      copiou = true;
+    } catch (e) {}
+    storage.sonda2Feita = true;
+    avisar(NOME + (copiou ? ": sonda copiada, cole aqui na conversa com o Claude" : ": sonda feita, mas não consegui copiar"));
   }
 
   function interceptarBarra(args) {
@@ -1042,16 +1172,15 @@
       if (ignorarBarra || !vivo) return;
       var tipo = args[0];
       if (!tipo || typeof tipo === "string") return;
-      var d = decisoesBarra.get(tipo);
-      if (d === undefined) {
-        var n = nomeDe(tipo);
-        d = n === "ChatInputActions" ? "esquerda" : n === "ChatInputRightActions" ? "direita" : 0;
-        decisoesBarra.set(tipo, d);
-      }
-      if (!d) return;
       var props = args[1];
-      if (props && props.ref) return;
-      args[0] = envolver(tipo, d);
+      if (!props || typeof props !== "object" || props.ref) return;
+      var rotulo = props.accessibilityLabel;
+      if (rotulo === ROTULO_MAIS || rotulo === ROTULO_PRESENTE) {
+        if (ehBotao(tipo)) args[0] = envolver(tipo, rotulo === ROTULO_MAIS ? "esquerda" : "direita");
+      } else if (sondaAtiva) {
+        var n = nomeDe(tipo);
+        if (ALVOS_SONDA[n]) args[0] = sondar(tipo, n);
+      }
     } catch (e) {}
     return args;
   }
@@ -1074,7 +1203,16 @@
         instalados++;
       } catch (e) {}
     });
-    if (!instalados) avisar(NOME + ": não consegui criar o botão da barra do chat");
+    if (!instalados) {
+      avisar(NOME + ": não consegui criar o botão da barra do chat");
+      return;
+    }
+    desfazer.push(pararSonda);
+    if (!storage.sonda2Feita) {
+      sondaAtiva = true;
+      sondaTimer = setTimeout(finalizarSonda, 90000);
+      avisar(NOME + ": sonda ligada por 90 s. Abra um chat e digite uma letra.");
+    }
   }
 
   function aquecer() {
