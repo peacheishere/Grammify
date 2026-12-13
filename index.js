@@ -6,7 +6,7 @@
   var storage = vendetta.plugin.storage;
   var showToast = vendetta.ui.toasts.showToast;
 
-  var VERSAO = "0.24";
+  var VERSAO = "0.26";
   var NOME = "Grammify";
   var LIMITE_CARACTERES = 4000;
   var GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
@@ -144,6 +144,7 @@
   var pendentes = 0;
   var emVoo = [];
   var semIaAte = 0;
+  var bloqueioChave = { 1: 0, 2: 0 };
   var falhasSeguidas = 0;
   var latencias = [];
   var semRaciocinio = false;
@@ -244,6 +245,10 @@
   function marcarLimite(erro) {
     var s = Number(erro && erro.espera);
     var ms = s > 0 && s <= 3600 ? s * 1000 : 60000;
+    if (storage.chave2) {
+      var livre = Math.min(bloqueioChave[1], bloqueioChave[2]) - Date.now();
+      if (livre > 0 && livre < ms) ms = Math.max(livre, 5000);
+    }
     semIaAte = Date.now() + ms;
     avisar(NOME + ": limite da API atingido, enviando sem correção por " + Math.round(ms / 1000) + "s");
   }
@@ -302,6 +307,8 @@
     var m = /retryDelay"?\s*:\s*"?(\d+(?:\.\d+)?)/.exec(corpo);
     e.status = status;
     e.limiteApi = limite;
+    e.diaria = limite && /PerDay|per day|daily/i.test(corpo);
+    e.chaveInutil = !limite && (status === 401 || status === 403 || /API_KEY_INVALID|API key not valid|API key expired|PERMISSION_DENIED/i.test(corpo));
     e.espera = Number(depoisDe) > 0 ? Number(depoisDe) : m ? Math.ceil(Number(m[1])) : 0;
     return e;
   }
@@ -345,6 +352,37 @@
     return mensagens;
   }
 
+  function chaveDe(n) {
+    return n === 2 ? storage.chave2 : storage.chave;
+  }
+
+  function escolherChave(excluidas) {
+    var agora = Date.now();
+    var candidatas = [1, 2].filter(function (n) {
+      return !!chaveDe(n) && excluidas.indexOf(n) < 0;
+    });
+    if (!candidatas.length) return 0;
+    var livres = candidatas.filter(function (n) {
+      return bloqueioChave[n] <= agora;
+    });
+    if (livres.length) return livres[0];
+    candidatas.sort(function (a, b) {
+      return bloqueioChave[a] - bloqueioChave[b];
+    });
+    return candidatas[0];
+  }
+
+  function bloquearChave(n, erro) {
+    var s = Number(erro && erro.espera);
+    var ms = erro && (erro.diaria || erro.chaveInutil) ? 3600000 : s > 0 && s <= 3600 ? s * 1000 + 2000 : 30000;
+    bloqueioChave[n] = Date.now() + ms;
+  }
+
+  function liberarChaves() {
+    bloqueioChave[1] = 0;
+    bloqueioChave[2] = 0;
+  }
+
   function enviarPedido(texto, opcoes, entradas) {
     if (!configurado()) return Promise.reject(new Error("não configurado"));
     var controlador = typeof AbortController === "function" ? new AbortController() : null;
@@ -353,43 +391,56 @@
     var nivel = opcoes.nivel || (contarPalavras(texto) >= 5 ? "low" : null);
     if (nivel && !semRaciocinio) corpoPedido.reasoning_effort = nivel;
 
-    var pedido = fetch(storage.url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: "Bearer " + storage.chave,
-      },
-      body: JSON.stringify(corpoPedido),
-      signal: controlador ? controlador.signal : undefined,
-    })
-      .then(null, function () {
-        var e = new Error("falha de rede");
-        e.rede = true;
-        throw e;
+    function tentarChave(excluidas) {
+      var n = escolherChave(excluidas);
+      return fetch(storage.url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: "Bearer " + chaveDe(n),
+        },
+        body: JSON.stringify(corpoPedido),
+        signal: controlador ? controlador.signal : undefined,
       })
-      .then(function (r) {
-        if (!r.ok) {
-          var espera = null;
-          try {
-            espera = r.headers && r.headers.get ? r.headers.get("retry-after") : null;
-          } catch (e) {}
-          return r.text().then(
-            function (corpo) {
-              throw erroHttp(r.status, corpo, espera);
-            },
-            function () {
-              throw erroHttp(r.status, "", espera);
-            }
-          );
-        }
-        return r.json();
-      })
-      .then(function (d) {
-        var c = d && d.choices && d.choices[0];
-        var t = c && c.message && c.message.content;
-        if (typeof t !== "string" || !t) throw new Error("resposta vazia");
-        return t;
-      });
+        .then(null, function () {
+          var e = new Error("falha de rede");
+          e.rede = true;
+          throw e;
+        })
+        .then(function (r) {
+          if (!r.ok) {
+            var espera = null;
+            try {
+              espera = r.headers && r.headers.get ? r.headers.get("retry-after") : null;
+            } catch (e) {}
+            return r.text().then(
+              function (corpo) {
+                throw erroHttp(r.status, corpo, espera);
+              },
+              function () {
+                throw erroHttp(r.status, "", espera);
+              }
+            );
+          }
+          return r.json();
+        })
+        .then(function (d) {
+          var c = d && d.choices && d.choices[0];
+          var t = c && c.message && c.message.content;
+          if (typeof t !== "string" || !t) throw new Error("resposta vazia");
+          return t;
+        })
+        .then(null, function (e) {
+          if (e && (e.limiteApi || e.chaveInutil) && n) {
+            bloquearChave(n, e);
+            var tentadas = excluidas.concat(n);
+            if (escolherChave(tentadas)) return tentarChave(tentadas);
+          }
+          throw e;
+        });
+    }
+
+    var pedido = tentarChave([]);
 
     var cancelada = new Promise(function (_, rejeitar) {
       item.cancelar = function () {
@@ -1296,6 +1347,7 @@
     var R = metro.common.React;
     var versao = R.useState(0);
     var mostrar = R.useState(false);
+    var mostrar2 = R.useState(false);
     var c = cores();
     function atualizar() {
       versao[1](function (n) {
@@ -1393,6 +1445,7 @@
               segredo: !mostrar[0],
               aoMudar: function (t) {
                 storage.chave = String(t).trim();
+                liberarChaves();
                 atualizar();
               },
             }),
@@ -1408,6 +1461,7 @@
                       t = String(t || "").trim();
                       if (!t) return avisar("A área de transferência está vazia");
                       storage.chave = t;
+                      liberarChaves();
                       atualizar();
                     });
                   } catch (e) {
@@ -1423,6 +1477,67 @@
                   mostrar[1](!mostrar[0]);
                 },
               })
+            )
+          ),
+        }),
+        h(Item, {
+          nome: "Segunda chave da API (reserva)",
+          nota: "Opcional. Só é usada quando a primeira chave esgota o limite.",
+          corpo: h(
+            RN().View,
+            {},
+            h(Campo, {
+              key: "chave2" + v + (mostrar2[0] ? "m" : "o"),
+              testID: "campo-chave2",
+              valor: storage.chave2,
+              dica: "cole a segunda chave aqui",
+              segredo: !mostrar2[0],
+              aoMudar: function (t) {
+                storage.chave2 = String(t).trim();
+                liberarChaves();
+                atualizar();
+              },
+            }),
+            h(
+              RN().View,
+              { style: { flexDirection: "row", flexWrap: "wrap" } },
+              h(Botao, {
+                testID: "btn-colar2",
+                texto: "Colar",
+                aoTocar: function () {
+                  try {
+                    metro.common.clipboard.getString().then(function (t) {
+                      t = String(t || "").trim();
+                      if (!t) return avisar("A área de transferência está vazia");
+                      storage.chave2 = t;
+                      liberarChaves();
+                      atualizar();
+                    });
+                  } catch (e) {
+                    avisar("Não consegui ler a área de transferência");
+                  }
+                },
+              }),
+              h(Botao, {
+                testID: "btn-mostrar2",
+                secundario: true,
+                texto: mostrar2[0] ? "Ocultar" : "Mostrar",
+                aoTocar: function () {
+                  mostrar2[1](!mostrar2[0]);
+                },
+              }),
+              storage.chave2
+                ? h(Botao, {
+                    testID: "btn-limpar2",
+                    secundario: true,
+                    texto: "Remover",
+                    aoTocar: function () {
+                      storage.chave2 = "";
+                      liberarChaves();
+                      atualizar();
+                    },
+                  })
+                : null
             )
           ),
         })
